@@ -1,171 +1,127 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>交互文档操作系统</title>
-<link rel="stylesheet" href="style.css">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>交互文档操作系统</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="style.css">
+    <script src="script.js" defer></script>
 </head>
-<body>
-<canvas id="particles"></canvas>
+<body class="doc-system" id="docApp">
+    <canvas id="particles" aria-hidden="true"></canvas>
+    <header class="topbar">
+        <h1>交互文档系统</h1>
+        <form class="search-box" id="searchForm" role="search">
+            <input id="searchInput" type="search" placeholder="搜索文件名 / 类型..." aria-label="搜索文件名或类型">
+            <button type="submit">搜索</button>
+        </form>
+        <nav class="nav-btns" aria-label="功能面板">
+            <button type="button" class="nav-btn active" data-action="panel" data-panel="panel-files" aria-controls="panel-files" aria-current="page">文件管理</button>
+            <button type="button" class="nav-btn" data-action="panel" data-panel="panel-editor" aria-controls="panel-editor">编辑器</button>
+            <button type="button" class="nav-btn" data-action="panel" data-panel="panel-convert" aria-controls="panel-convert">格式转换</button>
+            <button type="button" class="nav-btn" data-action="panel" data-panel="panel-tools" aria-controls="panel-tools">工具搜索</button>
+        </nav>
+    </header>
 
-<!-- 顶栏 -->
-<div class="topbar">
-    <h1>📑 交互文档系统</h1>
-    <div class="search-box">
-        <input id="searchInput" placeholder="搜索文件名/类型..." onkeyup="if(event.key==='Enter')searchFiles()">
-        <button onclick="searchFiles()">搜索</button>
-    </div>
-    <div class="nav-btns">
-        <button class="nav-btn active" data-panel="panel-files" onclick="showPanel('panel-files')">📁 文件管理</button>
-        <button class="nav-btn" data-panel="panel-editor" onclick="showPanel('panel-editor')">✏️ 编辑器</button>
-        <button class="nav-btn" data-panel="panel-convert" onclick="showPanel('panel-convert')">🔄 格式转换</button>
-        <button class="nav-btn" data-panel="panel-tools" onclick="showPanel('panel-tools')">🔧 工具搜索</button>
-    </div>
-</div>
-
-<!-- 主区域 -->
-<div class="main">
-
-    <!-- 面板1: 文件管理 -->
-    <div class="panel active" id="panel-files">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:15px">
-            <h2 style="color:var(--accent2);font-size:18px">📁 文件管理</h2>
-            <div style="display:flex;gap:6px">
-                <button class="btn btn-primary" onclick="showCreateModal()">+ 创建文档</button>
-                <button class="btn btn-cyan" onclick="showConvertModal()">🔄 格式转换</button>
-                <button class="btn btn-red" onclick="deleteAll()">🗑 清空全部</button>
-            </div>
-        </div>
-        <div class="card" style="padding:0;overflow-x:auto">
-            <table class="file-table">
-                <thead><tr><th>文件名</th><th>类型</th><th>大小</th><th>修改时间</th><th>操作</th></tr></thead>
-                <tbody id="fileTableBody"></tbody>
-            </table>
-        </div>
-        <div style="margin-top:15px;display:flex;gap:6px;flex-wrap:wrap">
-            <button class="btn btn-ghost" onclick="addFile('笔记.txt','在这里记录你的想法...')">📝 快速笔记</button>
-            <button class="btn btn-ghost" onclick="addFile('数据.csv','姓名,年龄,城市\n张三,28,北京\n李四,32,上海')">📊 示例表格</button>
-            <button class="btn btn-ghost" onclick="addFile('页面.html','<!DOCTYPE html>\n<html>\n<body>\n<h1>Hello</h1>\n</body>\n</html>')">🌐 示例HTML</button>
-            <button class="btn btn-ghost" onclick="addFile('文档.md','# 标题\n\n## 副标题\n\n这是一段**Markdown**文本。\n\n- 列表1\n- 列表2')">📋 示例Markdown</button>
-            <button class="btn btn-ghost" onclick="addFile('脚本.py','# Python示例\nprint(\"Hello World\")')">🐍 示例Python</button>
-            <button class="btn btn-ghost" onclick="addFile('配置.json','{\"name\":\"项目\",\"version\":\"1.0\"}')">🔧 示例JSON</button>
-        </div>
-    </div>
-
-    <!-- 面板2: 在线编辑器 -->
-    <div class="panel" id="panel-editor">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
-            <h2 style="color:var(--accent2);font-size:18px">✏️ 在线编辑器 — <span id="editorFileName" style="color:var(--fg2)">未选择文件</span></h2>
-            <div style="display:flex;gap:6px">
-                <button class="btn btn-primary" onclick="saveEditor()">💾 保存</button>
-                <button class="btn btn-green" onclick="exportEditorAsFile()">📥 导出</button>
-            </div>
-        </div>
-        <div class="editor-toolbar">
-            <button onclick="execCmd('bold')" title="加粗"><b>B</b></button>
-            <button onclick="execCmd('italic')" title="斜体"><i>I</i></button>
-            <button onclick="execCmd('underline')" title="下划线"><u>U</u></button>
-            <button onclick="execCmd('strikeThrough')"><s>S</s></button>
-            <span style="border-left:1px solid rgba(99,102,241,.3);margin:0 4px"></span>
-            <select onchange="execCmd('fontSize',this.value);this.selectedIndex=0">
-                <option>字号</option><option value="1">小</option><option value="3">正常</option><option value="5">大</option><option value="7">超大</option>
-            </select>
-            <select onchange="execCmd('fontName',this.value);this.selectedIndex=0">
-                <option>字体</option><option value="Microsoft YaHei">微软雅黑</option><option value="SimSun">宋体</option><option value="SimHei">黑体</option><option value="KaiTi">楷体</option><option value="Arial">Arial</option><option value="Courier New">等宽</option>
-            </select>
-            <input type="color" value="#1a1a1a" onchange="execCmd('foreColor',this.value)" title="颜色">
-            <input type="color" value="#ffffff" onchange="execCmd('hiliteColor',this.value)" title="背景色">
-            <span style="border-left:1px solid rgba(99,102,241,.3);margin:0 4px"></span>
-            <button onclick="execCmd('justifyLeft')">⬅</button>
-            <button onclick="execCmd('justifyCenter')">⬛</button>
-            <button onclick="execCmd('justifyRight')">➡</button>
-            <span style="border-left:1px solid rgba(99,102,241,.3);margin:0 4px"></span>
-            <button onclick="execCmd('insertUnorderedList')">• 列表</button>
-            <button onclick="execCmd('insertOrderedList')">1. 列表</button>
-            <button onclick="execCmd('indent')">→缩进</button>
-            <button onclick="execCmd('outdent')">←缩进</button>
-            <span style="border-left:1px solid rgba(99,102,241,.3);margin:0 4px"></span>
-            <button onclick="execCmd('insertHTML','<hr>')">— 线</button>
-            <button onclick="execCmd('removeFormat')">✕清除</button>
-            <button onclick="execCmd('undo')">↩撤销</button>
-            <button onclick="execCmd('redo')">↪重做</button>
-        </div>
-        <div class="editor-area" id="editorArea" contenteditable="true" data-ph="选择文件编辑或直接输入内容..." data-file-id="0"></div>
-    </div>
-
-    <!-- 面板3: 格式转换 -->
-    <div class="panel" id="panel-convert">
-        <h2 style="color:var(--accent2);font-size:18px;margin-bottom:15px">🔄 格式转换</h2>
-        <div class="grid">
-            <div class="card">
-                <h3>文件互转</h3>
-                <p>选择已有文件转换为其他格式</p>
-                <button class="btn btn-primary" style="margin-top:10px" onclick="showConvertModal()">选择文件转换</button>
-            </div>
-            <div class="card">
-                <h3>支持的转换</h3>
-                <p>TXT ↔ HTML ↔ Markdown ↔ CSV ↔ JSON ↔ XML</p>
-                <p style="margin-top:6px;font-size:11px">HTML→纯文本 | CSV↔JSON | TXT→Markdown | MD→HTML</p>
-            </div>
-            <div class="card">
-                <h3>粘贴转换</h3>
-                <p>直接粘贴内容快速转换格式</p>
-                <textarea id="pasteContent" placeholder="粘贴内容..." style="width:100%;background:var(--bg3);color:var(--fg);border:1px solid rgba(99,102,241,.2);border-radius:6px;padding:8px;margin-top:8px;min-height:80px;font-size:12px;resize:vertical"></textarea>
-                <div style="display:flex;gap:4px;margin-top:8px;flex-wrap:wrap">
-                    <select id="pasteFromType" style="background:var(--bg3);color:var(--fg);border:1px solid rgba(99,102,241,.2);border-radius:6px;padding:4px 8px;font-size:12px">
-                        <option value="txt">TXT</option><option value="md">Markdown</option><option value="html">HTML</option><option value="csv">CSV</option><option value="json">JSON</option>
-                    </select>
-                    <span style="color:var(--accent2);font-size:18px;line-height:28px">→</span>
-                    <select id="pasteToType" style="background:var(--bg3);color:var(--fg);border:1px solid rgba(99,102,241,.2);border-radius:6px;padding:4px 8px;font-size:12px">
-                        <option value="html">HTML</option><option value="txt">TXT</option><option value="md">Markdown</option><option value="csv">CSV</option><option value="json">JSON</option>
-                    </select>
-                    <button class="btn btn-primary" onclick="doPasteConvert()">转换</button>
+    <main class="main">
+        <p class="storage-warning" id="storageWarning" role="alert" hidden></p>
+        <section class="panel active" id="panel-files" aria-labelledby="filesHeading">
+            <div class="section-heading">
+                <h2 id="filesHeading">文件管理</h2>
+                <div class="actions">
+                    <button type="button" class="btn btn-primary" data-action="create-modal">+ 创建文档</button>
+                    <button type="button" class="btn btn-cyan" data-action="convert-modal">格式转换</button>
+                    <button type="button" class="btn btn-red" data-action="delete-all">清空全部</button>
                 </div>
-                <pre id="pasteResult" style="background:var(--bg3);padding:8px;border-radius:6px;margin-top:8px;font-size:12px;max-height:200px;overflow:auto;display:none"></pre>
             </div>
-        </div>
-    </div>
-
-    <!-- 面板4: 工具搜索 -->
-    <div class="panel" id="panel-tools">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:15px;flex-wrap:wrap;gap:8px">
-            <h2 style="color:var(--accent2);font-size:18px">🔧 文档工具搜索</h2>
-            <div style="display:flex;gap:6px">
-                <input id="toolSearchInput" placeholder="搜索工具..." style="background:var(--bg3);color:var(--fg);border:1px solid rgba(99,102,241,.2);border-radius:var(--radius);padding:6px 12px;font-size:12px;width:200px"
-                       oninput="renderTools(this.value)">
-                <button class="btn btn-ghost" onclick="document.getElementById('toolSearchInput').value='';renderTools()">清除</button>
+            <p class="hint">文档保存在当前浏览器中，不是磁盘文件管理器。重要内容请及时下载备份。</p>
+            <div class="card table-scroll">
+                <table class="file-table">
+                    <thead><tr><th scope="col">文件名</th><th scope="col">类型</th><th scope="col">大小</th><th scope="col">修改时间</th><th scope="col">操作</th></tr></thead>
+                    <tbody id="fileTableBody"></tbody>
+                </table>
             </div>
-        </div>
-        <div class="grid" id="toolsGrid"></div>
-    </div>
+            <div class="actions samples" aria-label="快速创建示例">
+                <button type="button" class="btn btn-ghost" data-action="sample" data-type="txt">快速笔记</button>
+                <button type="button" class="btn btn-ghost" data-action="sample" data-type="csv">示例表格</button>
+                <button type="button" class="btn btn-ghost" data-action="sample" data-type="html">示例 HTML</button>
+                <button type="button" class="btn btn-ghost" data-action="sample" data-type="md">示例 Markdown</button>
+                <button type="button" class="btn btn-ghost" data-action="sample" data-type="py">示例 Python</button>
+                <button type="button" class="btn btn-ghost" data-action="sample" data-type="json">示例 JSON</button>
+            </div>
+        </section>
 
-</div>
+        <section class="panel" id="panel-editor" aria-labelledby="editorHeading" hidden>
+            <div class="section-heading">
+                <h2 id="editorHeading">源码编辑器 · <span id="editorFileName">未选择文件</span></h2>
+                <div class="actions">
+                    <button type="button" class="btn btn-primary" data-action="save-editor">保存</button>
+                    <button type="button" class="btn btn-ghost" data-action="back-editor">返回</button>
+                    <button type="button" class="btn btn-green" data-action="export-editor">导出下载</button>
+                </div>
+            </div>
+            <p class="hint" id="editorHint">停止输入 3 秒后自动保存到浏览器，保存按钮仍可使用。未命名内容自动创建 TXT 文档；HTML、Markdown 以源码编辑。</p>
+            <div class="editor-toolbar" id="editorToolbar" aria-label="源码格式工具">
+                <button type="button" data-action="format" data-command="bold" title="插入加粗标记"><b>B</b></button>
+                <button type="button" data-action="format" data-command="italic" title="插入斜体标记"><i>I</i></button>
+                <button type="button" data-action="format" data-command="underline" title="HTML 下划线"><u>U</u></button>
+                <button type="button" data-action="format" data-command="strikeThrough" title="删除线"><s>S</s></button>
+                <select data-command="fontSize" aria-label="HTML 字号"><option value="">字号</option><option value="12">小</option><option value="16">正常</option><option value="24">大</option><option value="32">超大</option></select>
+                <select id="editorFont" data-command="fontName" aria-label="编辑字体及 HTML 选区字体"><option value="">字体（本机字体）</option></select>
+                <input type="color" value="#1a1a1a" data-command="foreColor" aria-label="HTML 文字颜色" title="HTML 文字颜色">
+                <input type="color" value="#ffffff" data-command="hiliteColor" aria-label="HTML 背景颜色" title="HTML 背景颜色">
+                <button type="button" data-action="format" data-command="justifyLeft">左对齐</button>
+                <button type="button" data-action="format" data-command="justifyCenter">居中</button>
+                <button type="button" data-action="format" data-command="justifyRight">右对齐</button>
+                <button type="button" data-action="format" data-command="insertUnorderedList">无序列表</button>
+                <button type="button" data-action="format" data-command="insertOrderedList">有序列表</button>
+                <button type="button" data-action="format" data-command="indent">缩进</button>
+                <button type="button" data-action="format" data-command="outdent">减少缩进</button>
+                <button type="button" data-action="format" data-command="horizontalRule">分隔线</button>
+                <button type="button" data-action="format" data-command="undo">撤销</button>
+                <button type="button" data-action="format" data-command="redo">重做</button>
+            </div>
+            <textarea class="editor-area" id="editorArea" spellcheck="false" aria-label="文档源码" aria-describedby="editorHint" placeholder="选择文件编辑，或直接输入新文档内容..."></textarea>
+            <p class="hint">字体需本机安装，否则使用后备字体。TXT / Markdown 仅改变编辑区显示；HTML 选中文字时会同时插入字体样式。</p>
+        </section>
 
-<script src="script.js"></script>
-<script>
-// 粘贴转换
-function doPasteConvert(){
-    const content=document.getElementById('pasteContent').value;
-    const from=document.getElementById('pasteFromType').value;
-    const to=document.getElementById('pasteToType').value;
-    if(!content.trim()){toast('请先粘贴内容','err');return}
-    const result=convertContent(content,from,to);
-    const pre=document.getElementById('pasteResult');
-    pre.textContent=result;pre.style.display='block';
-    toast('转换完成')}
+        <section class="panel" id="panel-convert" aria-labelledby="convertHeading" hidden>
+            <h2 id="convertHeading">格式转换</h2>
+            <div class="grid">
+                <div class="card"><h3>文件互转</h3><p>选择已有文件，另存或下载转换结果，不覆盖原文件。</p><button type="button" class="btn btn-primary spaced" data-action="convert-modal">选择文件转换</button></div>
+                <div class="card"><h3>支持范围</h3><p>Markdown → HTML、CSV ↔ JSON、HTML / XML → TXT、TXT → Markdown，以及文本封装为 HTML / XML。</p><p class="hint">不支持的组合会明确提示。不会仅修改扩展名伪装转换；不生成 Word / PDF 二进制文档。</p></div>
+                <div class="card">
+                    <h3>粘贴转换</h3>
+                    <form id="pasteForm">
+                        <textarea id="pasteContent" aria-label="待转换内容" placeholder="粘贴待转换的文本..."></textarea>
+                        <div class="actions spaced">
+                            <select id="pasteFromType" aria-label="源格式"><option value="txt">TXT</option><option value="md">Markdown</option><option value="html">HTML</option><option value="csv">CSV</option><option value="json">JSON</option><option value="xml">XML</option></select>
+                            <span aria-hidden="true">→</span>
+                            <select id="pasteToType" aria-label="目标格式"><option value="html">HTML</option><option value="txt">TXT</option><option value="md">Markdown</option><option value="csv">CSV</option><option value="json">JSON</option><option value="xml">XML</option></select>
+                            <button type="submit" class="btn btn-primary">转换</button>
+                        </div>
+                    </form>
+                    <pre id="pasteResult" class="source-preview" aria-label="转换结果" hidden></pre>
+                </div>
+            </div>
+        </section>
 
-// 编辑器导出
-function exportEditorAsFile(){
-    const area=document.getElementById('editorArea');
-    const content=area.innerHTML;
-    const name=prompt('导出文件名:','编辑文档.html');
-    if(!name)return;
-    const ext=name.split('.').pop().toLowerCase();
-    let finalContent=content;
-    if(ext==='txt')finalContent=area.textContent;
-    else if(ext==='html')finalContent=`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${name}</title></head><body>${content}</body></html>`;
-    addFile(name,finalContent,ext)}
-</script>
+        <section class="panel" id="panel-tools" aria-labelledby="toolsHeading" hidden>
+            <div class="section-heading">
+                <h2 id="toolsHeading">文档工具搜索</h2>
+                <div class="actions tool-search">
+                    <input id="toolSearchInput" type="search" aria-label="搜索文档工具" placeholder="搜索工具名称 / 标签...">
+                    <button type="button" class="btn btn-ghost" data-action="clear-tools">清除</button>
+                    <button type="button" class="btn btn-primary" data-action="add-tool-modal">+ 上传链接</button>
+                </div>
+            </div>
+            <p class="hint">上传链接用于添加自定义工具网址，仅保存在当前浏览器，不上传服务器；支持搜索和删除。</p>
+            <div class="grid" id="toolsGrid"></div>
+        </section>
+    </main>
+    <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+    <div id="autoSaveNotice" class="auto-save-notice" role="status" aria-live="polite" aria-atomic="true" hidden></div>
+    <noscript><p class="storage-warning">需要启用 JavaScript 才能使用本地文档管理、编辑与转换功能。</p></noscript>
 </body>
 </html>
