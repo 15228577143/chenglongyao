@@ -7,7 +7,8 @@
         const $ = id => root.querySelector(`#${id}`);
         const required = ['fileTableBody', 'editorArea', 'editorFileName', 'editorToolbar', 'searchInput',
             'toolSearchInput', 'toolsGrid', 'pasteContent', 'pasteFromType', 'pasteToType', 'pasteResult',
-            'storageWarning', 'toastRegion', 'autoSaveNotice', 'editorFont'];
+            'storageWarning', 'toastRegion', 'autoSaveNotice', 'editorFont', 'localFileInput',
+            'importButton', 'importEncoding', 'importStatus', 'importProgress'];
         if (required.some(id => !$(id))) {
             const warning = document.createElement('p');
             warning.textContent = '页面结构不完整，请将 index.html、script.js、style.css 放在同一目录，并刷新页面。';
@@ -20,8 +21,16 @@
         const STORAGE = 'doc_system_v1_files';
         const LINKS_STORAGE = 'doc_system_v1_links';
         const AUTO_SAVE_DELAY = 3000;
+        const IMPORT_DATABASE = 'doc_system_imports_v1';
+        const MAX_IMPORT_BYTES = 20 * 1024 * 1024;
+        const MAX_IMPORT_BATCH = 100 * 1024 * 1024;
+        const MAX_TEXT_BYTES = 2 * 1024 * 1024;
         const textTypes = ['txt', 'md', 'html', 'css', 'js', 'json', 'csv', 'py', 'xml'];
-        const binaryTypes = ['docx', 'doc', 'xlsx', 'xls', 'ppt', 'pptx', 'pdf'];
+        const importTextTypes = new Set([...textTypes, 'log', 'rst', 'ini', 'cfg', 'conf', 'jsonc', 'yaml', 'yml',
+            'toml', 'ts', 'tsx', 'jsx', 'cs', 'java', 'c', 'cpp', 'h', 'hpp', 'sql', 'sh', 'bat', 'cmd', 'ps1']);
+        const binaryTypes = ['doc', 'docx', 'docm', 'dot', 'dotx', 'dotm', 'rtf', 'odt', 'wps', 'wpt',
+            'xls', 'xlsx', 'xlsm', 'xlsb', 'xlt', 'xltx', 'xltm', 'ods', 'et', 'ett',
+            'ppt', 'pptx', 'pptm', 'pps', 'ppsx', 'ppsm', 'pot', 'potx', 'potm', 'odp', 'dps', 'dpt', 'pdf'];
         const fonts = [
             ['Microsoft YaHei', '微软雅黑', '"Microsoft YaHei", sans-serif'],
             ['SimSun', '宋体', 'SimSun, serif'],
@@ -80,6 +89,11 @@
         let modalOpener = null;
         let toastTimer;
         let sequence = 0;
+        let attachmentDBPromise;
+        let attachmentsReady = false;
+        let importing = false;
+        let attachmentBusy = false;
+        let clearingFiles = false;
         const area = $('editorArea');
 
         function node(tag, text, className) {
@@ -142,7 +156,8 @@
                 if (localStorage.getItem(STORAGE) !== lastStored) {
                     throw new Error('缓存已被其他页面修改');
                 }
-                const data = JSON.stringify(files);
+                // Original blobs live only in IndexedDB, never in the text-cache JSON.
+                const data = JSON.stringify(files.filter(file => file.kind !== 'attachment'));
                 localStorage.setItem(STORAGE, data);
                 lastStored = data;
                 return true;
@@ -162,6 +177,7 @@
         }
 
         function addFile(name, content, type = extension(name), notify = true) {
+            if (clearingFiles) throw new Error('正在清空文档，请稍后再创建或保存。');
             name = validName(name);
             const now = new Date().toLocaleString();
             const file = {id: newId(), name, content: String(content), type,
@@ -171,6 +187,217 @@
             renderFiles();
             if (notify) toast(saved ? `已创建：${name}` : `仅保存于本次会话：${name}，请下载备份`, !saved);
             return {file, saved};
+        }
+
+        function attachmentDatabase() {
+            if (!attachmentDBPromise) {
+                attachmentDBPromise = new Promise((resolve, reject) => {
+                    let settled = false;
+                    const fail = error => {
+                        if (settled) return;
+                        settled = true;
+                        clearTimeout(timeout);
+                        reject(error || new Error('原件数据库不可用。'));
+                    };
+                    const timeout = setTimeout(() => fail(new Error('读取原件数据库超时。')), 8000);
+                    let request;
+                    try { request = indexedDB.open(IMPORT_DATABASE, 1); } catch (error) { fail(error); return; }
+                    request.onupgradeneeded = () => {
+                        if (settled) { request.transaction.abort(); return; }
+                        try {
+                            if (!request.result.objectStoreNames.contains('files')) request.result.createObjectStore('files', {keyPath: 'id'});
+                        } catch (error) {
+                            fail(error);
+                            request.transaction.abort();
+                        }
+                    };
+                    request.onerror = () => fail(request.error);
+                    request.onblocked = () => fail(new Error('原件数据库被其他页面占用，请关闭其他页面后重试。'));
+                    request.onsuccess = () => {
+                        if (settled) { request.result.close(); return; }
+                        settled = true;
+                        clearTimeout(timeout);
+                        const database = request.result;
+                        database.onversionchange = () => { database.close(); attachmentDBPromise = null; };
+                        resolve(database);
+                    };
+                });
+            }
+            return attachmentDBPromise;
+        }
+
+        async function attachmentStore(mode, operation) {
+            const database = await attachmentDatabase();
+            return new Promise((resolve, reject) => {
+                const transaction = database.transaction('files', mode);
+                let request;
+                transaction.oncomplete = () => resolve(request?.result);
+                transaction.onabort = transaction.onerror = () => reject(transaction.error || new Error('原件存储操作失败。'));
+                try { request = operation(transaction.objectStore('files')); }
+                catch (error) { transaction.abort(); reject(error); }
+            });
+        }
+
+        function updateImportControls() {
+            const busy = !attachmentsReady || importing || attachmentBusy;
+            $('importButton').disabled = busy;
+            $('localFileInput').disabled = busy;
+            root.querySelector('[data-action="delete-all"]').disabled = busy;
+            root.dataset.importReady = String(attachmentsReady);
+            root.dataset.importing = String(importing);
+        }
+
+        async function loadAttachments() {
+            try {
+                const records = await attachmentStore('readonly', store => store.getAll());
+                let invalid = 0;
+                for (const record of records) {
+                    if (!record || typeof record.id !== 'string' || !record.id.startsWith('attachment-') ||
+                        typeof record.name !== 'string' || !(record.blob instanceof Blob) || record.blob.size > MAX_IMPORT_BYTES || getFile(record.id)) {
+                        invalid++; continue;
+                    }
+                    try { validName(record.name); } catch { invalid++; continue; }
+                    files.push({id: record.id, kind: 'attachment', name: record.name, originalName: typeof record.originalName === 'string' ? record.originalName : record.name,
+                        type: extension(record.name), size: record.blob.size, blob: record.blob, sessionOnly: false,
+                        created: typeof record.created === 'string' ? record.created : '', modified: typeof record.modified === 'string' ? record.modified : ''});
+                }
+                if (invalid) warnStorage(`有 ${invalid} 条原件记录异常，未显示，也未删除原缓存。`, 'imports');
+                $('importStatus').textContent = '可选择单个或多个本地文件。原件保存在当前浏览器；单文件 20 MiB、单批 100 MiB。Office 原件仅可下载。';
+            } catch {
+                warnStorage('原件数据库暂不可用。仍可导入到本次会话，但不能保证刷新后保留；请保留电脑上的原文件。', 'imports');
+                $('importStatus').textContent = '原件库不可用，导入将仅保留于本次会话；文本编辑功能仍可使用。';
+            } finally {
+                attachmentsReady = true;
+                renderFiles();
+                updateImportControls();
+            }
+        }
+
+        function unusedFileName(name) {
+            const used = new Set(files.map(file => file.name.toLowerCase()));
+            const dot = name.lastIndexOf('.');
+            const stem = dot > 0 ? name.slice(0, dot) : name;
+            const suffix = dot > 0 ? name.slice(dot) : '';
+            let candidate = name, count = 2;
+            while (used.has(candidate.toLowerCase())) candidate = `${stem.slice(0, 170)} (${count++})${suffix}`;
+            return validName(candidate);
+        }
+
+        async function importLocalFiles() {
+            const selected = Array.from($('localFileInput').files || []);
+            $('localFileInput').value = '';
+            if (!selected.length) return;
+            if (!attachmentsReady || importing || attachmentBusy) throw new Error('正在读取或处理原件，请稍后再导入。');
+            if (selected.reduce((total, file) => total + file.size, 0) > MAX_IMPORT_BATCH) {
+                $('importStatus').textContent = '本批次未导入：所选文件总量超过 100 MiB，请分批选择。';
+                throw new Error('单批文件总量不能超过 100 MiB，请分批选择。');
+            }
+            importing = true;
+            updateImportControls();
+            renderFiles();
+            $('searchInput').value = '';
+            const progress = $('importProgress');
+            progress.max = selected.length;
+            progress.value = 0;
+            progress.hidden = false;
+            let saved = 0, memory = 0, failed = 0;
+            const failures = [];
+            try {
+                for (const source of selected) {
+                    $('importStatus').textContent = `正在导入 ${progress.value + 1}/${selected.length}：${source.name}`;
+                    try {
+                        if (source.size > MAX_IMPORT_BYTES) throw new Error('单文件超过 20 MiB 上限');
+                        const name = unusedFileName(validName(source.name));
+                        const now = new Date().toLocaleString();
+                        const record = {id: 'attachment-' + newId(), kind: 'attachment', name, originalName: source.name,
+                            type: extension(name), size: source.size, created: now,
+                            modified: source.lastModified ? new Date(source.lastModified).toLocaleString() : now,
+                            blob: source.slice(0, source.size, source.type)};
+                        try {
+                            await attachmentStore('readwrite', store => store.add(record));
+                            record.sessionOnly = false;
+                            saved++;
+                        } catch {
+                            record.sessionOnly = true;
+                            memory++;
+                            warnStorage('部分导入原件未写入浏览器数据库，仅保留在本页内存中。请勿关闭页面，并保留电脑上的原文件。', 'imports');
+                        }
+                        files.push(record);
+                    } catch (error) {
+                        failed++;
+                        if (failures.length < 5) failures.push(`${source.name}：${error.message || '导入失败'}`);
+                    }
+                    progress.value++;
+                }
+                const summary = `导入完成：已存入浏览器 ${saved} 个，仅本次会话 ${memory} 个，失败 ${failed} 个。`;
+                $('importStatus').textContent = summary + (failures.length ? '\n' + failures.join('\n') : ' 原件不会被自动保存或转换覆盖。');
+                toast(summary, Boolean(memory || failed));
+            } finally {
+                importing = false;
+                progress.hidden = true;
+                updateImportControls();
+                renderFiles();
+            }
+        }
+
+        const canCopyText = file => file.kind === 'attachment' && importTextTypes.has(file.type) && file.size <= MAX_TEXT_BYTES;
+
+        async function importedText(file, encoding) {
+            if (!canCopyText(file)) throw new Error('该格式不是可编辑文本，或超过 2 MiB 文本处理上限；请下载原件，用对应软件打开。');
+            if (!['auto', 'utf-8', 'gb18030', 'utf-16le', 'utf-16be'].includes(encoding)) throw new Error('不支持的文本编码。');
+            const bytes = new Uint8Array(await file.blob.arrayBuffer());
+            if (encoding === 'auto') encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' :
+                bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
+            let text;
+            try { text = new TextDecoder(encoding, {fatal: true}).decode(bytes); }
+            catch { throw new Error(`无法按 ${encoding} 读取文本。原件未改动；请尝试选择 GB18030 / GBK 或正确编码后重试。`); }
+            if (text.includes('\0')) throw new Error('文本包含空字符，可能为二进制内容或编码不正确；请下载原件或切换编码。');
+            return text;
+        }
+
+        async function viewAttachment(file) {
+            const dialog = showModal(file.name);
+            dialog.append(node('p', `导入原件 · ${file.type.toUpperCase()} · ${formatSize(file.size)} · ${file.sessionOnly ? '仅本次会话' : '已存入浏览器 IndexedDB'}`, 'hint'));
+            if (file.originalName !== file.name) dialog.append(node('p', '原文件名：' + file.originalName, 'hint'));
+            const preview = node('div');
+            dialog.append(preview);
+            const buttons = node('div', undefined, 'actions');
+            buttons.append(actionButton('下载原件', 'download', 'btn btn-green', file.id));
+            if (canCopyText(file)) buttons.append(actionButton('编辑文本副本', 'preview-edit', 'btn btn-cyan', file.id));
+            buttons.append(actionButton('关闭', 'close-modal', 'btn btn-ghost'));
+            dialog.append(buttons);
+            buttons.firstElementChild.focus();
+            if (!canCopyText(file)) {
+                preview.append(node('p', '此原件不在网页中解析或编辑。Word / Excel / PPT / PDF 等请下载后用 Office、WPS 或对应软件打开；不会发送到在线预览服务，也不会运行宏。', 'hint'));
+                return;
+            }
+            preview.append(node('p', '正在读取文本预览…', 'hint'));
+            try {
+                const text = await importedText(file, $('importEncoding').value);
+                if (!dialog.isConnected) return;
+                const content = file.type === 'html' ? previewFrame(text) : file.type === 'md' ? previewFrame(markdownToHtml(text)) :
+                    file.type === 'csv' ? previewFrame(csvToTable(text)) : node('pre', text, 'source-preview');
+                preview.replaceChildren(content);
+            } catch (error) {
+                if (dialog.isConnected) preview.replaceChildren(node('p', error.message || '读取失败，请下载原件。', 'hint'));
+            }
+        }
+
+        async function editAttachmentCopy(file) {
+            if (!canCopyText(file)) throw new Error('Office 或其他二进制原件不能当作文本编辑，请下载后用对应软件打开。');
+            if (clearingFiles || composing) throw new Error('请等待当前清理或输入法组词完成。');
+            if (dirty && !confirm('当前编辑尚未保存，确认切换到导入文本的编辑副本？')) return;
+            const previousId = currentId, previousText = area.value;
+            const text = await importedText(file, $('importEncoding').value);
+            if (clearingFiles || composing || currentId !== previousId || area.value !== previousText || getFile(file.id) !== file) {
+                throw new Error('读取期间编辑器或原件已变化，未覆盖当前编辑，请重试。');
+            }
+            const stem = file.name.replace(/\.[^.]+$/, '').slice(0, 160);
+            const name = unusedFileName(`${stem}-编辑副本.${file.type}`);
+            const copy = addFile(name, text.replace(/\r\n?/g, '\n'), file.type);
+            openEditor(copy.file);
+            dirty = !copy.saved;
+            refreshEditor();
         }
 
         function actionButton(label, action, className = 'btn btn-primary', id) {
@@ -197,13 +424,16 @@
             const fragment = document.createDocumentFragment();
             filtered.forEach(file => {
                 const row = node('tr');
-                [file.name, file.type.toUpperCase(), formatSize(file.size), file.modified].forEach(value => row.append(node('td', value)));
+                [file.name, file.type.toUpperCase() + (file.kind === 'attachment' ? (file.sessionOnly ? ' · 临时原件' : ' · 原件') : ''), formatSize(file.size), file.modified].forEach(value => row.append(node('td', value)));
                 const cell = node('td');
                 const actions = node('div', undefined, 'actions');
-                actions.append(actionButton('查看', 'view', 'btn btn-primary', file.id),
-                    actionButton('编辑', 'edit', 'btn btn-cyan', file.id),
-                    actionButton('下载', 'download', 'btn btn-green', file.id),
-                    actionButton('删除', 'delete', 'btn btn-red', file.id));
+                const edit = actionButton(file.kind === 'attachment' ? '编辑副本' : '编辑', 'edit', 'btn btn-cyan', file.id);
+                edit.disabled = clearingFiles || (file.kind === 'attachment' && !canCopyText(file));
+                if (file.kind === 'attachment') edit.title = '仅 2 MiB 以内的文本可建立副本；原件保持不变。';
+                const remove = actionButton('删除', 'delete', 'btn btn-red', file.id);
+                remove.disabled = clearingFiles || (file.kind === 'attachment' && (importing || attachmentBusy));
+                actions.append(actionButton('查看', 'view', 'btn btn-primary', file.id), edit,
+                    actionButton(file.kind === 'attachment' ? '下载原件' : '下载', 'download', 'btn btn-green', file.id), remove);
                 cell.append(actions);
                 row.append(cell);
                 fragment.append(row);
@@ -427,6 +657,7 @@
         function viewFile(id) {
             const file = getFile(id);
             if (!file) throw new Error('文件不存在，可能已被删除。');
+            if (file.kind === 'attachment') return viewAttachment(file);
             let preview;
             if (file.type === 'html') preview = previewFrame(file.content);
             else if (file.type === 'md') preview = previewFrame(markdownToHtml(file.content));
@@ -453,9 +684,15 @@
         }
 
         function editFile(id) {
+            if (clearingFiles) throw new Error('正在清空文档，请稍后再编辑。');
             const file = getFile(id);
             if (!file) throw new Error('文件不存在。');
+            if (file.kind === 'attachment') return editAttachmentCopy(file);
             if (dirty && !confirm('当前编辑尚未保存，确认放弃并打开另一个文件？')) return;
+            openEditor(file);
+        }
+
+        function openEditor(file) {
             cancelAutoSave();
             composing = false;
             $('autoSaveNotice').hidden = true;
@@ -493,9 +730,11 @@
 
         function saveEditor(automatic = false) {
             cancelAutoSave();
+            if (clearingFiles) { scheduleAutoSave(); toast('正在清理文档，请稍后保存。', true); return false; }
             if (composing) { toast('请先完成输入法组词，再保存。', true); return false; }
             if (automatic && !dirty) return !storageBlocked;
             let file = getFile(currentId);
+            if (file?.kind === 'attachment') throw new Error('导入原件不能被编辑器覆盖，请创建文本副本。');
             let saved;
             if (!file) {
                 if (automatic && !area.value) { dirty = false; refreshEditor(); return true; }
@@ -549,9 +788,25 @@
             refreshEditor();
         }
 
-        function deleteFile(id) {
+        async function deleteFile(id) {
             const file = getFile(id);
+            if (clearingFiles || (file?.kind === 'attachment' && (importing || attachmentBusy))) throw new Error('正在处理原件，请稍后再删除。');
             if (!file || !confirm(`确认删除“${file.name}”？${file.id === currentId && dirty ? '该文件还有未保存编辑，也将丢弃。' : ''}`)) return;
+            if (file.kind === 'attachment') {
+                attachmentBusy = true;
+                updateImportControls();
+                renderFiles();
+                try {
+                    if (!file.sessionOnly) await attachmentStore('readwrite', store => store.delete(file.id));
+                    files = files.filter(item => item.id !== file.id);
+                    toast('已删除浏览器中的原件记录，电脑上的原文件未改动。');
+                } finally {
+                    attachmentBusy = false;
+                    updateImportControls();
+                    renderFiles();
+                }
+                return;
+            }
             files = files.filter(item => item.id !== file.id);
             if (currentId === file.id) resetEditor();
             const saved = persist();
@@ -559,20 +814,38 @@
             toast(saved ? '已删除' : '已从本次会话移除，但未写入缓存', !saved);
         }
 
-        function deleteAll() {
+        async function deleteAll() {
+            if (!attachmentsReady || importing || attachmentBusy) throw new Error('正在读取或处理原件，请稍后再清空。');
             if (!confirm('确认清空当前文档列表？当前文件的未保存编辑也会丢弃。已下载的磁盘文件不受影响。')) return;
-            files = [];
+            const ids = new Set(files.map(file => file.id));
+            const stored = files.filter(file => file.kind === 'attachment' && !file.sessionOnly);
+            clearingFiles = true;
+            attachmentBusy = true;
             resetEditor();
-            const saved = persist();
+            updateImportControls();
             renderFiles();
-            toast(saved ? '已清空文档列表' : '已清空本次会话列表，但未写入缓存', !saved);
+            try {
+                if (stored.length) await attachmentStore('readwrite', store => { stored.forEach(file => store.delete(file.id)); });
+                files = files.filter(file => !ids.has(file.id));
+                const saved = persist();
+                toast(saved ? '已清空文档列表，未删除电脑原文件。' : '已清空本次列表，但文本缓存写入失败，请查看顶部提示。', !saved);
+            } finally {
+                clearingFiles = false;
+                attachmentBusy = false;
+                updateImportControls();
+                renderFiles();
+            }
         }
 
         function downloadContent(name, content, type) {
             if (binaryTypes.includes(type)) throw new Error('不能将纯文本伪装为 Office / PDF 文件，请选择 TXT 或其他文本格式。');
             const mime = {txt: 'text/plain', md: 'text/markdown', html: 'text/html', css: 'text/css',
                 js: 'text/javascript', json: 'application/json', csv: 'text/csv', xml: 'application/xml', py: 'text/x-python'};
-            const url = URL.createObjectURL(new Blob([content], {type: (mime[type] || 'text/plain') + ';charset=utf-8'}));
+            downloadBlob(name, new Blob([content], {type: (mime[type] || 'text/plain') + ';charset=utf-8'}));
+        }
+
+        function downloadBlob(name, blob) {
+            const url = URL.createObjectURL(blob);
             const link = node('a');
             link.href = url;
             link.download = name;
@@ -587,6 +860,10 @@
         function downloadFile(id) {
             const file = getFile(id);
             if (!file) throw new Error('文件不存在。');
+            if (file.kind === 'attachment') {
+                downloadBlob(file.name, new Blob([file.blob], {type: 'application/octet-stream'}));
+                return;
+            }
             if (binaryTypes.includes(file.type)) {
                 if (!confirm('旧版此类记录仅包含文本，并非真正的 Office/PDF 文件。是否以 TXT 下载？')) return;
                 downloadContent(withExtension(file.name, 'txt'), file.content, 'txt');
@@ -605,7 +882,8 @@
         }
 
         function showConvertModal() {
-            if (!files.length) { toast('请先创建文件，或使用“粘贴转换”。', true); return; }
+            const editableFiles = files.filter(file => file.kind !== 'attachment');
+            if (!editableFiles.length) { toast('请先创建文本文件或为导入文本建立编辑副本；原件不直接参与转换。', true); return; }
             const dialog = showModal('格式转换');
             const form = node('form');
             form.id = 'convertForm';
@@ -618,7 +896,7 @@
             actions.append(submit, actionButton('转换并下载', 'convert-download', 'btn btn-green'), actionButton('取消', 'close-modal', 'btn btn-ghost'));
             form.append(actions);
             dialog.append(form);
-            files.forEach(file => $('convertSource').append(new Option(file.name, file.id)));
+            editableFiles.forEach(file => $('convertSource').append(new Option(file.name, file.id)));
             ['txt', 'md', 'html', 'csv', 'json', 'xml'].forEach(type => $('convertTarget').append(new Option(type.toUpperCase(), type)));
             $('convertSource').focus();
         }
@@ -626,6 +904,7 @@
         function convertFile(download = false) {
             const file = getFile($('convertSource').value);
             if (!file) throw new Error('请选择有效的源文件。');
+            if (file.kind === 'attachment') throw new Error('原件不直接参与格式转换，请先创建文本副本。');
             const type = $('convertTarget').value;
             const content = convertContent(file.content, file.type, type);
             const name = withExtension(file.name, type);
@@ -811,6 +1090,7 @@
         const actions = {
             panel: button => showPanel(button.dataset.panel),
             'create-modal': showCreateModal,
+            'import-files': () => $('localFileInput').click(),
             'convert-modal': showConvertModal,
             'close-modal': closeModal,
             'create-sample': () => createNewFile(true),
@@ -818,7 +1098,7 @@
             delete: button => deleteFile(button.dataset.id),
             view: button => viewFile(button.dataset.id),
             edit: button => editFile(button.dataset.id),
-            'preview-edit': button => { const id = button.dataset.id; closeModal(); editFile(id); },
+            'preview-edit': button => { const id = button.dataset.id; closeModal(); return editFile(id); },
             download: button => downloadFile(button.dataset.id),
             'save-editor': () => saveEditor(),
             'back-editor': backFromEditor,
@@ -831,7 +1111,8 @@
             'clear-tools': () => { $('toolSearchInput').value = ''; renderTools(); }
         };
         function safely(run) {
-            try { run(); } catch (error) { toast(error instanceof Error ? error.message : '操作失败，请检查输入内容。', true); }
+            const report = error => toast(error instanceof Error ? error.message : '操作失败，请检查输入内容。', true);
+            try { return Promise.resolve(run()).catch(report); } catch (error) { report(error); }
         }
 
         root.addEventListener('click', event => {
@@ -861,6 +1142,7 @@
             else if (event.target === $('toolSearchInput')) renderTools();
         });
         root.addEventListener('change', event => safely(() => {
+            if (event.target.id === 'localFileInput') return importLocalFiles();
             if (event.target.id === 'newFileType') $('newFileName').value = withExtension($('newFileName').value || '新文档', event.target.value);
             if (event.target.closest('#editorToolbar') && event.target.dataset.command && event.target.value) {
                 formatEditor(event.target.dataset.command, event.target.value);
@@ -890,7 +1172,10 @@
             }
         });
         window.addEventListener('beforeunload', event => {
-            if (dirty || (storageBlocked && files.length) || (linksStorageBlocked && customLinks.length)) { event.preventDefault(); event.returnValue = ''; }
+            if (dirty || importing || attachmentBusy || files.some(file => file.kind === 'attachment' && file.sessionOnly) ||
+                (storageBlocked && files.some(file => file.kind !== 'attachment')) || (linksStorageBlocked && customLinks.length)) {
+                event.preventDefault(); event.returnValue = '';
+            }
         });
         window.addEventListener('storage', event => {
             if ((event.key === STORAGE || event.key === null) && event.newValue !== lastStored) {
@@ -947,6 +1232,8 @@
         renderTools();
         refreshEditor();
         showPanel('panel-files');
+        updateImportControls();
+        safely(loadAttachments);
         startParticles();
     }
 
