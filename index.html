@@ -31,11 +31,25 @@
                 <h2 id="filesHeading">文件管理</h2>
                 <div class="actions">
                     <button type="button" class="btn btn-primary" data-action="create-modal">+ 创建文档</button>
+                    <button type="button" class="btn btn-green" id="importButton" data-action="import-files" disabled>导入本地文件</button>
+                    <input id="localFileInput" type="file" multiple hidden aria-label="选择本地文件导入">
                     <button type="button" class="btn btn-cyan" data-action="convert-modal">格式转换</button>
                     <button type="button" class="btn btn-red" data-action="delete-all">清空全部</button>
                 </div>
             </div>
             <p class="hint">文档保存在当前浏览器中，不是磁盘文件管理器。重要内容请及时下载备份。</p>
+            <div class="import-options">
+                <label for="importEncoding">导入文本的预览 / 副本编码：</label>
+                <select id="importEncoding" aria-label="导入文本解码方式">
+                    <option value="auto">自动（UTF-8 / UTF-16 BOM）</option>
+                    <option value="utf-8">UTF-8</option>
+                    <option value="gb18030">GB18030 / GBK / 中文 ANSI</option>
+                    <option value="utf-16le">UTF-16 小端</option>
+                    <option value="utf-16be">UTF-16 大端</option>
+                </select>
+            </div>
+            <p class="hint" id="importStatus" role="status">正在读取本地原件库…支持 TXT、Word、Excel、PPT 等，单文件上限 20 MiB；Office 原件只读保存，可原样下载。</p>
+            <progress id="importProgress" value="0" max="1" hidden aria-label="本地文件导入进度"></progress>
             <div class="card table-scroll">
                 <table class="file-table">
                     <thead><tr><th scope="col">文件名</th><th scope="col">类型</th><th scope="col">大小</th><th scope="col">修改时间</th><th scope="col">操作</th></tr></thead>
@@ -61,7 +75,7 @@
                     <button type="button" class="btn btn-green" data-action="export-editor">导出下载</button>
                 </div>
             </div>
-            <p class="hint" id="editorHint">停止输入 3 秒后自动保存到浏览器，保存按钮仍可使用。未命名内容自动创建 TXT 文档；HTML、Markdown 以源码编辑。</p>
+            <p class="hint" id="editorHint">停止输入 3 秒后自动保存到浏览器，保存按钮仍可使用。导入原件不会被编辑覆盖；文本请创建“编辑副本”，Office 原件仅可下载。</p>
             <div class="editor-toolbar" id="editorToolbar" aria-label="源码格式工具">
                 <button type="button" data-action="format" data-command="bold" title="插入加粗标记"><b>B</b></button>
                 <button type="button" data-action="format" data-command="italic" title="插入斜体标记"><i>I</i></button>
